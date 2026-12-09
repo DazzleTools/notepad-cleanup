@@ -502,6 +502,22 @@ def extract(output_dir, silent_only, yes, dry_run):
     return str(out_path)
 
 
+_MANUAL_TOOLS = "Read,Write,Bash(ls *),Bash(mkdir *),Bash(cp *)"
+
+
+def _print_manual_claude_commands(folder):
+    """Print a hand-run organize command for each common shell.
+
+    The prompt goes in on stdin, not as an argument: a multi-line argument
+    is cut at its first newline when `claude` is a .cmd/.bat wrapper.
+    """
+    console.print(f"  [dim](Run from: {folder})[/dim]")
+    # soft_wrap: never insert hard line breaks -- these lines get copy-pasted
+    console.print(f'  [dim]cmd:        claude -p --allowedTools "{_MANUAL_TOOLS}" < _organize_prompt.md[/dim]', soft_wrap=True)
+    console.print(f'  [dim]PowerShell: Get-Content _organize_prompt.md -Raw | claude -p --allowedTools "{_MANUAL_TOOLS}"[/dim]', soft_wrap=True)
+    console.print(f'  [dim]bash:       claude -p --allowedTools "{_MANUAL_TOOLS}" < _organize_prompt.md[/dim]\n', soft_wrap=True)
+
+
 @main.command()
 @click.argument("folder", type=click.Path(), required=False, default=None)
 @click.option("--last", is_flag=True, help="Use the most recent extraction automatically")
@@ -561,8 +577,7 @@ def organize(folder, last, backend, dry_run, verbose):
         prompt_file = save_prompt_to_file(prompt, folder)
         console.print(f"  Prompt saved to: {prompt_file}")
         console.print(f"\n  To run manually:")
-        console.print(f'  [dim]claude -p "$(cat {prompt_file})" --allowedTools "Read,Write,Bash(ls *),Bash(mkdir *),Bash(cp *)"[/dim]')
-        console.print(f"  [dim](Run from: {folder})[/dim]\n")
+        _print_manual_claude_commands(folder)
         return
 
     # Check Claude CLI availability
@@ -573,7 +588,7 @@ def organize(folder, last, backend, dry_run, verbose):
         prompt_file = save_prompt_to_file(prompt, folder)
         console.print(f"  Prompt saved to: {prompt_file}")
         console.print(f"  Install Claude Code, then run:")
-        console.print(f'  [dim]cd "{folder}" && claude -p "$(cat _organize_prompt.md)" --allowedTools "Read,Write,Bash(ls *),Bash(mkdir *),Bash(cp *)"[/dim]\n')
+        _print_manual_claude_commands(folder)
         return
 
     console.print(f"  Using Claude Code CLI: {claude_path}")

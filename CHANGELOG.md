@@ -2,6 +2,16 @@
 
 All notable changes to notepad-cleanup will be documented in this file.
 
+## [0.2.7] - 2026-12-08
+
+### Fixed
+- **`organize` failed whenever `claude` on PATH was a `.cmd` or `.bat` wrapper.** The organize prompt was passed as a multi-line command-line argument, and `cmd.exe` ends a command line at the first newline -- so behind a wrapper, Claude received only the prompt's first sentence, replied that it had been given no task, and organize reported "Could not parse organization plan". The prompt is now sent on stdin, which passes through any wrapper intact and has no command-line length limit. Running `claude.exe` directly was never affected
+- **Timeout and Ctrl+C now stop Claude itself.** Behind a wrapper, Claude runs as a grandchild of the process organize starts; organize killed only the wrapper, so a cancelled run left Claude working in the background, and the 10-minute timeout did not actually bound the wait. Cancellation and timeout now terminate the whole process tree
+- The commands printed for running organize by hand (`--dry-run`, `--backend prompt-only`, or when the Claude CLI is not found) used bash-only `$(cat ...)` syntax. They are now given for cmd, PowerShell and bash, each feeding the prompt on stdin, and print as single unbroken lines so they copy cleanly
+
+### Changed
+- `_organize_log.txt` now begins with the Claude CLI path that ran and how the prompt was delivered, so a launcher problem is visible from the log alone
+
 ## [0.2.6] - 2026-08-20
 
 ### Fixed

@@ -13,6 +13,8 @@ import threading
 import time
 from pathlib import Path
 
+import psutil
+
 
 PROMPT_TEMPLATE_PATH = Path(__file__).parent / "prompts" / "organize.md"
 
@@ -105,9 +107,36 @@ def find_claude_cli():
     return None
 
 
-def invoke_claude_cli(prompt, working_dir, verbose=False, log_file=None):
+def _kill_process_tree(process):
+    """Kill a process and everything it started.
+
+    Killing only the direct child is not enough when `claude` on PATH is a
+    wrapper (claude.cmd -> python launcher -> claude): the real program is a
+    grandchild, survives the kill, and keeps our output pipes open.
+    Children are killed before the parent so none is reparented and missed.
+    """
+    try:
+        root = psutil.Process(process.pid)
+        procs = root.children(recursive=True) + [root]
+    except psutil.NoSuchProcess:
+        return
+    for p in procs:
+        try:
+            p.kill()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+    psutil.wait_procs(procs, timeout=5)
+
+
+def invoke_claude_cli(prompt, working_dir, verbose=False, log_file=None,
+                      timeout=600):
     """
     Invoke Claude Code CLI in non-interactive mode with Read tool access.
+
+    The prompt is delivered on stdin, never as a command-line argument: when
+    `claude` resolves to a .cmd/.bat wrapper, cmd.exe ends the command line at
+    the first newline, so an argument-borne prompt arrives as its first line
+    only. Stdin also has no command-line length ceiling.
 
     Returns: (success, output_text)
     """
@@ -126,7 +155,6 @@ def invoke_claude_cli(prompt, working_dir, verbose=False, log_file=None):
         "--output-format", "text",
         "--allowedTools", "Read,Grep",
         "-p",
-        prompt,
     ]
 
     # Remove CLAUDECODE env var to allow subprocess invocation
@@ -138,12 +166,16 @@ def invoke_claude_cli(prompt, working_dir, verbose=False, log_file=None):
     try:
         if log_file:
             log_fh = open(log_file, "w", encoding="utf-8", errors="replace")
+            log_fh.write(f"# Claude CLI: {claude_path}\n")
+            log_fh.write(f"# Prompt delivered via stdin ({len(prompt)} chars)\n\n")
+            log_fh.flush()
 
         if verbose:
             process = subprocess.Popen(
                 cmd,
                 cwd=str(working_dir),
                 env=env,
+                stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -166,16 +198,31 @@ def invoke_claude_cli(prompt, working_dir, verbose=False, log_file=None):
             reader.start()
 
             try:
+                # Reader is already draining stdout, so writing the prompt
+                # cannot deadlock against a full output pipe. If the CLI
+                # exited early (bad flag, not logged in), the write fails;
+                # fall through so its exit code and output are reported
+                # instead of a bare "Broken pipe".
+                try:
+                    process.stdin.write(prompt)
+                    process.stdin.close()
+                except (BrokenPipeError, OSError):
+                    pass
+
                 # Poll process status with time.sleep() — sleep is reliably
                 # interruptible by KeyboardInterrupt on Windows, unlike
                 # thread.join() which can swallow the signal.
+                deadline = time.monotonic() + timeout
                 while process.poll() is None:
+                    if time.monotonic() > deadline:
+                        _kill_process_tree(process)
+                        reader.join(timeout=5)
+                        return False, f"Claude CLI timed out after {timeout} seconds"
                     time.sleep(0.2)
                 # Process exited; drain any remaining stdout
                 reader.join(timeout=5)
             except KeyboardInterrupt:
-                process.kill()
-                process.wait()
+                _kill_process_tree(process)
                 return False, "Cancelled by user (Ctrl+C)"
 
             output = "".join(output_lines)
@@ -184,28 +231,42 @@ def invoke_claude_cli(prompt, working_dir, verbose=False, log_file=None):
             else:
                 return False, f"Claude CLI exited with code {process.returncode}\n{output}"
         else:
-            result = subprocess.run(
+            process = subprocess.Popen(
                 cmd,
                 cwd=str(working_dir),
                 env=env,
-                capture_output=True,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=600,
             )
-            output = result.stdout
+            try:
+                stdout, stderr = process.communicate(input=prompt, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                # subprocess.run's own timeout kills only the direct child and
+                # then waits on pipes a surviving grandchild still holds.
+                _kill_process_tree(process)
+                try:
+                    process.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+                return False, f"Claude CLI timed out after {timeout} seconds"
+            except KeyboardInterrupt:
+                _kill_process_tree(process)
+                return False, "Cancelled by user (Ctrl+C)"
+
+            output = stdout
             if log_fh:
                 log_fh.write(output)
-                if result.stderr:
+                if stderr:
                     log_fh.write("\n--- STDERR ---\n")
-                    log_fh.write(result.stderr)
-            if result.returncode == 0:
+                    log_fh.write(stderr)
+            if process.returncode == 0:
                 return True, output
             else:
-                return False, f"Claude CLI exited with code {result.returncode}\nstderr: {result.stderr}"
-    except subprocess.TimeoutExpired:
-        return False, "Claude CLI timed out after 10 minutes"
+                return False, f"Claude CLI exited with code {process.returncode}\nstderr: {stderr}"
     except FileNotFoundError:
         return False, f"Claude CLI not found at: {claude_path}"
     except Exception as e:

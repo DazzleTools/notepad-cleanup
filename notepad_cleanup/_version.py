@@ -21,13 +21,13 @@ Version levels:
 # Version components - edit these for version bumps
 MAJOR = 0
 MINOR = 2
-PATCH = 6
+PATCH = 7
 PHASE = None  # Per-MINOR feature set: None, "alpha", "beta", "rc1", etc.
 PRE_RELEASE_NUM = 0  # PEP 440 pre-release number (e.g., a1, b2)
 PROJECT_PHASE = "prealpha"  # Project-wide: "prealpha", "alpha", "beta", "stable"
 
 # Auto-updated by git hooks - do not edit manually
-__version__ = "0.2.6_main_20-20260820-4c25c76a"
+__version__ = "0.2.7_main_22-20261208-c06e1585"
 __app_name__ = "notepad-cleanup"
 
 
